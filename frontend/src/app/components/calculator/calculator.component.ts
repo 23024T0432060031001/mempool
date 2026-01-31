@@ -2,13 +2,14 @@ import { ChangeDetectionStrategy, Component, OnInit } from '@angular/core';
 import { FormBuilder, FormGroup } from '@angular/forms';
 import { combineLatest, Observable } from 'rxjs';
 import { map, switchMap } from 'rxjs/operators';
-import { StateService } from '../../services/state.service';
-import { WebsocketService } from '../../services/websocket.service';
+import { StateService } from '@app/services/state.service';
+import { WebsocketService } from '@app/services/websocket.service';
 
 @Component({
   selector: 'app-calculator',
   templateUrl: './calculator.component.html',
   styleUrls: ['./calculator.component.scss'],
+  standalone: false,
   changeDetection: ChangeDetectionStrategy.OnPush
 })
 export class CalculatorComponent implements OnInit {
@@ -40,7 +41,7 @@ export class CalculatorComponent implements OnInit {
     let currency;
     this.price$ = this.currency$.pipe(
       switchMap((result) => {
-        currency = result; 
+        currency = result;
         return this.stateService.conversions$.asObservable();
       }),
       map((conversions) => {
@@ -86,6 +87,8 @@ export class CalculatorComponent implements OnInit {
       this.form.get('bitcoin').setValue(bitcoinRate, { emitEvent: false });
     });
 
+    // Default form with 1 BTC
+    this.form.get('bitcoin').setValue(1, { emitEvent: true });
   }
 
   transformInput(name: string): void {
@@ -121,7 +124,7 @@ export class CalculatorComponent implements OnInit {
 
   countDecimals(numberString: string): number {
     const decimalPos = numberString.indexOf('.');
-    if (decimalPos === -1) return 0;
+    if (decimalPos === -1) {return 0;}
     return numberString.length - decimalPos - 1;
   }
 

@@ -26,18 +26,33 @@ li.nav-item {
   margin: auto 10px;
   padding-left: 10px;
   padding-right: 10px;
-  @media (max-width: 992px) {
-    margin: auto 7px;
+  align-content: center;
+  .svg-wrapper {
+    height: 19.2px;
+    width: auto;
+    margin-bottom: 8px;
+  }
+  @media (max-width: 991px) {
+    margin: 0;
     padding-left: 8px;
     padding-right: 8px;
+    .svg-wrapper {
+      height: 25.6px;
+      width: auto;
+      margin-bottom: 0;
+    }
+    .nav-link {
+      padding: 12px 0;
+    }
+
   }
   @media (max-width: 429px) {
-    margin: auto 5px;
+    margin: 0;
     padding-left: 6px;
     padding-right: 6px;
   }
   @media (max-width: 369px) {
-    margin: auto 3px;
+    margin: 0;
     padding-left: 4px;
     padding-right: 4px;
   }
@@ -92,10 +107,10 @@ li.nav-item {
 
 
 .navbar-collapse {
+  justify-content: flex-end;
   @media (min-width: 564px) {
     flex-basis: auto;
   }
-  justify-content: flex-end;
 }
 
 @media (min-width: 992px) {
@@ -173,7 +188,7 @@ nav {
   align-items: center;
 }
 
-@media (min-width: 992px) {
+@media (min-width: 991px) {
   .search-form-container {
     width: 100%;
     max-width: 500px;
@@ -185,13 +200,26 @@ nav {
 }
 
 .subdomain_logo {
-  height: 35px;
+  max-height: 35px;
   overflow: clip;
-  max-width: 140px;
+  max-width: 100%;
   margin: auto;
   align-self: center;
   .rounded {
     border-radius: 5px;
+  }
+
+  &.custom_logo {
+    max-height: 48px;
+    margin-right: 1em;
+  }
+ 
+  &.mobile_logo {
+    margin-right: 0;
+  }
+
+  &.custom_logo.mobile_logo {
+    max-height: 42px;
   }
 }
 
@@ -269,7 +297,7 @@ nav {
   text-align: center;
   align-self: center;
   cursor: pointer;
-  &.anon {
+  .anon {
     border: 1.5px solid lightgrey;
     color: lightgrey;
     border-radius: 5px;

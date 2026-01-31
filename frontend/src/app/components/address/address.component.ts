@@ -1,17 +1,19 @@
 import { Component, OnInit, OnDestroy, HostListener } from '@angular/core';
+import { UntypedFormBuilder, UntypedFormGroup } from '@angular/forms';
 import { ActivatedRoute, ParamMap } from '@angular/router';
-import { ElectrsApiService } from '../../services/electrs-api.service';
+import { ElectrsApiService } from '@app/services/electrs-api.service';
 import { switchMap, filter, catchError, map, tap } from 'rxjs/operators';
-import { Address, ChainStats, Transaction, Vin } from '../../interfaces/electrs.interface';
-import { WebsocketService } from '../../services/websocket.service';
-import { StateService } from '../../services/state.service';
-import { AudioService } from '../../services/audio.service';
-import { ApiService } from '../../services/api.service';
-import { of, merge, Subscription, Observable } from 'rxjs';
-import { SeoService } from '../../services/seo.service';
-import { seoDescriptionNetwork } from '../../shared/common.utils';
-import { AddressInformation } from '../../interfaces/node-api.interface';
-import { AddressTypeInfo } from '../../shared/address-utils';
+import { Address, ChainStats, Transaction, Utxo, Vin } from '@interfaces/electrs.interface';
+import { WebsocketService } from '@app/services/websocket.service';
+import { StateService } from '@app/services/state.service';
+import { AudioService } from '@app/services/audio.service';
+import { ApiService } from '@app/services/api.service';
+import { of, merge, Subscription, Observable, forkJoin } from 'rxjs';
+import { SeoService } from '@app/services/seo.service';
+import { seoDescriptionNetwork } from '@app/shared/common.utils';
+import { AddressInformation } from '@interfaces/node-api.interface';
+import { AddressTypeInfo } from '@app/shared/address-utils';
+import { extractTapLeaves, fillTapTree, convertTextToBuffer, PsbtKeyValue } from '@app/shared/transaction.utils';
 
 class AddressStats implements ChainStats {
   address: string;
@@ -92,18 +94,21 @@ class AddressStats implements ChainStats {
 @Component({
   selector: 'app-address',
   templateUrl: './address.component.html',
-  styleUrls: ['./address.component.scss']
+  styleUrls: ['./address.component.scss'],
+  standalone: false,
 })
 export class AddressComponent implements OnInit, OnDestroy {
   network = '';
 
   isMobile: boolean;
   showQR: boolean = false;
+  officialMempoolSpace = this.stateService.env.OFFICIAL_MEMPOOL_SPACE;
 
   address: Address;
   addressString: string;
   isLoadingAddress = true;
   transactions: Transaction[];
+  utxos: Utxo[];
   isLoadingTransactions = true;
   retryLoadMore = false;
   error: any;
@@ -111,9 +116,18 @@ export class AddressComponent implements OnInit, OnDestroy {
   mempoolTxSubscription: Subscription;
   mempoolRemovedTxSubscription: Subscription;
   blockTxSubscription: Subscription;
+  fragmentSubscription: Subscription;
+  networkChangeSubscription: Subscription;
+  taprootFragment: URLSearchParams;
   addressLoadingStatus$: Observable<number>;
   addressInfo: null | AddressInformation = null;
   addressTypeInfo: null | AddressTypeInfo;
+  tapTreeIncomplete: boolean = false;
+  taprootPsbtExpanded: boolean = false;
+  psbtForm: UntypedFormGroup;
+  psbtError?: string;
+  accelerationsSubscription: Subscription;
+  acceleratedTxids: Set<string> | null = null;
 
   fullyLoaded = false;
   chainStats: AddressStats;
@@ -136,19 +150,35 @@ export class AddressComponent implements OnInit, OnDestroy {
     private audioService: AudioService,
     private apiService: ApiService,
     private seoService: SeoService,
+    private formBuilder: UntypedFormBuilder,
   ) { }
 
   ngOnInit(): void {
-    this.stateService.networkChanged$.subscribe((network) => this.network = network);
+    this.network = this.stateService.network;
+    this.networkChangeSubscription = this.stateService.networkChanged$.subscribe((network) => {
+      this.network = network;
+      this.updateAccelerationSubscription();
+    });
     this.websocketService.want(['blocks']);
+    this.psbtForm = this.formBuilder.group({ psbt: [''], tapleaf: [''], taptree: [''], ikey: [''] });
 
     this.onResize();
+    this.fragmentSubscription = this.route.fragment.subscribe((fragment) => {
+      if (fragment) {
+        this.taprootFragment = new URLSearchParams(fragment.replace(/\+/g, '%2B')); // URLSearchParams decodes "+" as space, so normalize to preserve base64 fragments
+        this.submitPsbt();
+      } else {
+        this.taprootFragment = undefined;
+      }
+    });
 
     this.addressLoadingStatus$ = this.route.paramMap
       .pipe(
         switchMap(() => this.stateService.loadingIndicators$),
         map((indicators) => indicators['address-' + this.addressString] !== undefined ? indicators['address-' + this.addressString] : 0)
       );
+
+    this.updateAccelerationSubscription();
 
     this.mainSubscription = this.route.paramMap
       .pipe(
@@ -159,8 +189,13 @@ export class AddressComponent implements OnInit, OnDestroy {
           this.address = null;
           this.isLoadingTransactions = true;
           this.transactions = null;
+          this.utxos = null;
           this.addressInfo = null;
           this.exampleChannel = null;
+          this.tapTreeIncomplete = false;
+          this.taprootPsbtExpanded = false;
+          this.psbtForm?.reset({ psbt: '', tapleaf: '', taptree: '', ikey: '' });
+          this.psbtError = undefined;
           document.body.scrollTo(0, 0);
           this.addressString = params.get('id') || '';
           if (/^[A-Z]{2,5}1[AC-HJ-NP-Z02-9]{8,100}|04[a-fA-F0-9]{128}|(02|03)[a-fA-F0-9]{64}$/.test(this.addressString)) {
@@ -212,11 +247,23 @@ export class AddressComponent implements OnInit, OnDestroy {
           this.updateChainStats();
           this.isLoadingAddress = false;
           this.isLoadingTransactions = true;
-          return address.is_pubkey
+          const utxoCount = this.chainStats.utxos + this.mempoolStats.utxos;
+          return forkJoin([
+            address.is_pubkey
               ? this.electrsApiService.getScriptHashTransactions$((address.address.length === 66 ? '21' : '41') + address.address + 'ac')
-              : this.electrsApiService.getAddressTransactions$(address.address);
+              : this.electrsApiService.getAddressTransactions$(address.address),
+            (utxoCount > 2 && utxoCount <= 500 ? (address.is_pubkey
+              ? this.electrsApiService.getScriptHashUtxos$((address.address.length === 66 ? '21' : '41') + address.address + 'ac')
+              : this.electrsApiService.getAddressUtxos$(address.address)) : of(null)).pipe(
+                catchError(() => {
+                  return of(null);
+                })
+              )
+          ]);
         }),
-        switchMap((transactions) => {
+        switchMap(([transactions, utxos]) => {
+          this.utxos = utxos;
+
           this.tempTransactions = transactions;
           if (transactions.length) {
             this.lastTransactionTxId = transactions[transactions.length - 1].txid;
@@ -268,11 +315,20 @@ export class AddressComponent implements OnInit, OnDestroy {
         }
         this.isLoadingTransactions = false;
 
-        let addressVin: Vin[] = [];
+        const addressVin: Vin[] = [];
+        const vinIds: string[] = [];
         for (const tx of this.transactions) {
-          addressVin = addressVin.concat(tx.vin.filter(v => v.prevout?.scriptpubkey_address === this.address.address));
+          tx.vin.forEach((v, index) => {
+            if (v.prevout?.scriptpubkey_address === this.address.address) {
+              addressVin.push(v);
+              vinIds.push(`${tx.txid}:${index}`);
+            }
+          });
         }
-        this.addressTypeInfo.processInputs(addressVin);
+        this.addressTypeInfo.processInputs(addressVin, vinIds);
+        if (this.addressTypeInfo.type === 'v1_p2tr' && !this.addressTypeInfo.tapscript) {
+          this.setTapTreeIncomplete(true);
+        }
         // hack to trigger change detection
         this.addressTypeInfo = this.addressTypeInfo.clone();
 
@@ -309,6 +365,7 @@ export class AddressComponent implements OnInit, OnDestroy {
           this.transactions = this.transactions.slice();
           this.mempoolStats.removeTx(transaction);
           this.audioService.playSound('magic');
+          this.confirmTransaction(tx);
         } else {
           if (this.addTransaction(transaction, false)) {
             this.audioService.playSound('magic');
@@ -334,6 +391,31 @@ export class AddressComponent implements OnInit, OnDestroy {
       }
     }
 
+    // update utxos in-place
+    if (this.utxos != null) {
+      let utxosChanged = false;
+      for (const vin of transaction.vin) {
+        const utxoIndex = this.utxos.findIndex((utxo) => utxo.txid === vin.txid && utxo.vout === vin.vout);
+        if (utxoIndex !== -1) {
+          this.utxos.splice(utxoIndex, 1);
+          utxosChanged = true;
+        }
+      }
+      for (const [index, vout] of transaction.vout.entries()) {
+        if (vout.scriptpubkey_address === this.address.address) {
+          this.utxos.push({
+            txid: transaction.txid,
+            vout: index,
+            value: vout.value,
+            status: JSON.parse(JSON.stringify(transaction.status)),
+          });
+          utxosChanged = true;
+        }
+      }
+      if (utxosChanged) {
+        this.utxos = this.utxos.slice();
+      }
+    }
     return true;
   }
 
@@ -346,7 +428,63 @@ export class AddressComponent implements OnInit, OnDestroy {
     this.transactions.splice(index, 1);
     this.transactions = this.transactions.slice();
 
+    // update utxos in-place
+    if (this.utxos != null) {
+      let utxosChanged = false;
+      for (const vin of transaction.vin) {
+        if (vin.prevout?.scriptpubkey_address === this.address.address) {
+          this.utxos.push({
+            txid: vin.txid,
+            vout: vin.vout,
+            value: vin.prevout.value,
+            status: { confirmed: true }, // Assuming the input was confirmed
+          });
+          utxosChanged = true;
+        }
+      }
+      for (const [index, vout] of transaction.vout.entries()) {
+        if (vout.scriptpubkey_address === this.address.address) {
+          const utxoIndex = this.utxos.findIndex((utxo) => utxo.txid === transaction.txid && utxo.vout === index);
+          if (utxoIndex !== -1) {
+            this.utxos.splice(utxoIndex, 1);
+            utxosChanged = true;
+          }
+        }
+      }
+      if (utxosChanged) {
+        this.utxos = this.utxos.slice();
+      }
+    }
+
     return true;
+  }
+
+  confirmTransaction(transaction: Transaction): void {
+    // update utxos in-place
+    if (this.utxos != null) {
+      let utxosChanged = false;
+      for (const vin of transaction.vin) {
+        if (vin.prevout?.scriptpubkey_address === this.address.address) {
+          const utxoIndex = this.utxos.findIndex((utxo) => utxo.txid === vin.txid && utxo.vout === vin.vout);
+          if (utxoIndex !== -1) {
+            this.utxos[utxoIndex].status = JSON.parse(JSON.stringify(transaction.status));
+            utxosChanged = true;
+          }
+        }
+      }
+      for (const [index, vout] of transaction.vout.entries()) {
+        if (vout.scriptpubkey_address === this.address.address) {
+          const utxoIndex = this.utxos.findIndex((utxo) => utxo.txid === transaction.txid && utxo.vout === index);
+          if (utxoIndex !== -1) {
+            this.utxos[utxoIndex].status = JSON.parse(JSON.stringify(transaction.status));
+            utxosChanged = true;
+          }
+        }
+      }
+      if (utxosChanged) {
+        this.utxos = this.utxos.slice();
+      }
+    }
   }
 
   loadMore(): void {
@@ -394,9 +532,124 @@ export class AddressComponent implements OnInit, OnDestroy {
     );
   }
 
+  sanitizeFormControl(controlName: string): string {
+    const control = this.psbtForm?.get(controlName);
+    const sanitized = (control?.value || '').trim();
+    if (control && control.value !== sanitized) {
+      control.setValue(sanitized, { emitEvent: false });
+    }
+    return sanitized;
+  }
+
+  submitPsbt(): void {
+    if (this.psbtForm && this.tapTreeIncomplete) {
+      if (this.taprootFragment) { // If pending fragment, apply it first
+        const fragment = this.taprootFragment;
+        this.taprootFragment = undefined;
+
+        const patch = {};
+        ['psbt', 'tapleaf', 'taptree', 'ikey'].forEach((key) => {
+          const value = fragment.get(key);
+          if (value) {
+            patch[key] = value;
+          }
+        });
+
+        if (Object.keys(patch).length) {
+          this.psbtForm.patchValue(patch, { emitEvent: false });
+        }
+      }
+
+      try {
+        const psbt = this.sanitizeFormControl('psbt');
+        const tapleavesRaw = this.sanitizeFormControl('tapleaf');
+        const taptree = this.sanitizeFormControl('taptree');
+        const internalKey = this.sanitizeFormControl('ikey');
+        const tapleaves = tapleavesRaw ? tapleavesRaw.split(',').map((leaf) => leaf.trim()).filter(Boolean) : [];
+
+        const hasInput = !!(psbt || tapleaves.length || taptree);
+        if (!hasInput) {
+          this.psbtError = undefined;
+          return;
+        }
+
+        const psbtBuffer = psbt ? convertTextToBuffer(psbt) : undefined;
+        const tapleafRecords = tapleaves.reduce((records, leaf) => {
+          const parts = leaf.split(':');
+          if (parts.length !== 2 || !parts[0] || !parts[1]) {
+            throw new Error('Tapleaves must be in the format "<control block>:<script><leaf version>" separated by commas');
+          }
+          records.push({
+            keyData: convertTextToBuffer(parts[0]),
+            value: convertTextToBuffer(parts[1]),
+          });
+          return records;
+        }, [] as PsbtKeyValue[]);
+        const taptreeBuffer = taptree ? convertTextToBuffer(taptree) : undefined;
+        const internalKeyBuffer = internalKey ? convertTextToBuffer(internalKey) : undefined;
+
+        const leaves = extractTapLeaves(psbtBuffer, tapleafRecords, taptreeBuffer, internalKeyBuffer);
+        fillTapTree(this.addressTypeInfo, leaves);
+        this.addressTypeInfo = this.addressTypeInfo.clone();
+        this.psbtForm?.reset({ psbt: '', tapleaf: '', taptree: '', ikey: '' });
+        this.psbtError = undefined;
+      } catch (error) {
+        this.taprootPsbtExpanded = true;
+        if (error instanceof Error) {
+          this.psbtError = error.message;
+        } else {
+          this.psbtError = 'An error occurred while processing taproot data';
+        }
+      }
+    }
+  }
+
+  setTapTreeIncomplete(incomplete: boolean): void {
+    if (!incomplete) {
+      this.taprootPsbtExpanded = false;
+    }
+    this.tapTreeIncomplete = incomplete;
+    if (this.taprootFragment) {
+      this.submitPsbt();
+    }
+  }
+
+  showTaprootPsbtButton(): boolean {
+    const isBitcoin = this.stateService.network !== 'liquid' && this.stateService.network !== 'liquidtestnet';
+    return this.addressTypeInfo?.type === 'v1_p2tr' && isBitcoin && this.tapTreeIncomplete;
+  }
+
   @HostListener('window:resize', ['$event'])
   onResize(): void {
     this.isMobile = window.innerWidth < 768;
+  }
+
+  private updateAccelerationSubscription(): void {
+    if (this.stateService.env.ACCELERATOR_BUTTON && this.network === '') {
+      if (!this.accelerationsSubscription) {
+        this.websocketService.ensureTrackAccelerations();
+        this.acceleratedTxids = new Set();
+        this.accelerationsSubscription = this.stateService.accelerations$.subscribe((delta) => {
+          if (!this.acceleratedTxids) {
+            this.acceleratedTxids = new Set();
+          }
+          if (delta.reset) {
+            this.acceleratedTxids.clear();
+          } else {
+            for (const txid of delta.removed) {
+              this.acceleratedTxids.delete(txid);
+            }
+          }
+          for (const acceleration of delta.added) {
+            this.acceleratedTxids.add(acceleration.txid);
+          }
+        });
+      }
+    } else {
+      this.accelerationsSubscription?.unsubscribe();
+      this.accelerationsSubscription = null;
+      this.acceleratedTxids = null;
+    }
   }
 
   ngOnDestroy(): void {
@@ -405,5 +658,9 @@ export class AddressComponent implements OnInit, OnDestroy {
     this.mempoolRemovedTxSubscription.unsubscribe();
     this.blockTxSubscription.unsubscribe();
     this.websocketService.stopTrackingAddress();
+    this.fragmentSubscription?.unsubscribe();
+    this.networkChangeSubscription?.unsubscribe();
+    this.accelerationsSubscription?.unsubscribe();
+    this.websocketService.stopTrackAccelerations();
   }
 }
