@@ -1,21 +1,29 @@
 import { Component, OnInit, ChangeDetectionStrategy, SecurityContext, ChangeDetectorRef } from '@angular/core';
-import { WebsocketService } from '../../services/websocket.service';
-import { Observable, Subject, map } from 'rxjs';
-import { StateService } from '../../services/state.service';
-import { HealthCheckHost } from '../../interfaces/websocket.interface';
+import { WebsocketService } from '@app/services/websocket.service';
+import { Observable, Subject, map, tap } from 'rxjs';
+import { StateService } from '@app/services/state.service';
+import { HealthCheckHost } from '@interfaces/websocket.interface';
 import { DomSanitizer } from '@angular/platform-browser';
 
 @Component({
   selector: 'app-server-health',
   templateUrl: './server-health.component.html',
   styleUrls: ['./server-health.component.scss'],
+  standalone: false,
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ServerHealthComponent implements OnInit {
   hosts$: Observable<HealthCheckHost[]>;
-  tip$: Subject<number>;
+  maxHeight: number;
   interval: number;
   now: number = Date.now();
+
+  repoMap = {
+    frontend: 'mempool',
+    hybrid: 'mempool.space',
+    backend: 'mempool',
+    electrs: 'electrs',
+  };
 
   constructor(
     private websocketService: WebsocketService,
@@ -44,9 +52,14 @@ export class ServerHealthComponent implements OnInit {
           host.flag = this.parseFlag(host.host);
         }
         return hosts;
+      }),
+      tap(hosts => {
+        let newMaxHeight = 0;
+        for (const host of hosts) {
+          newMaxHeight = Math.max(newMaxHeight, host.latestHeight);
+        }
       })
     );
-    this.tip$ = this.stateService.chainTip$;
     this.websocketService.want(['mempool-blocks', 'stats', 'blocks', 'tomahawk']);
 
     this.interval = window.setInterval(() => {
@@ -77,6 +90,10 @@ export class ServerHealthComponent implements OnInit {
       return '🇺🇸';
     } else if (host.includes('.va1.')) {
       return '🇺🇸';
+    } else if (host.includes('.sg1.')) {
+      return '🇸🇬';
+    } else if (host.includes('.hnl.')) {
+      return '🤙';
     } else {
       return '';
     }
