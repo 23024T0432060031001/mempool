@@ -251,17 +251,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: ["mempool", "liquid"]
-        include:
-          - module: "mempool"
-            spec: |
-              cypress/e2e/mainnet/*.spec.ts
-              cypress/e2e/signet/*.spec.ts
-              cypress/e2e/testnet4/*.spec.ts
-          - module: "liquid"
-            spec: |
-              cypress/e2e/liquid/liquid.spec.ts
-              cypress/e2e/liquidtestnet/liquidtestnet.spec.ts
+        module: ["mempool", "liquid", "testnet4"]
 
     name: E2E tests for ${{ matrix.module }}
     steps:
@@ -310,8 +300,10 @@ jobs:
 
       - name: Unzip assets before building (src/resources)
         run: unzip -o promo-video-assets.zip -d ${{ matrix.module }}/frontend/src/resources/promo-video
-      
+
+      # mempool
       - name: Chrome browser tests (${{ matrix.module }})
+        if: ${{ matrix.module == 'mempool' }}
         uses: cypress-io/github-action@v5
         with:
           tag: ${{ github.event_name }}
@@ -322,11 +314,63 @@ jobs:
           wait-on-timeout: 120
           record: true
           parallel: true
-          spec: ${{ matrix.spec }}
+          spec: |
+            cypress/e2e/mainnet/*.spec.ts
+            cypress/e2e/signet/*.spec.ts
           group: Tests on Chrome (${{ matrix.module }})
           browser: "chrome"
           ci-build-id: "${{ github.sha }}-${{ github.workflow }}-${{ github.event_name }}"
         env:
+          COMMIT_INFO_MESSAGE: ${{ github.event.pull_request.title }}
+          CYPRESS_RECORD_KEY: ${{ secrets.CYPRESS_RECORD_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CYPRESS_PROJECT_ID: ${{ secrets.CYPRESS_PROJECT_ID }}
+
+      # liquid
+      - name: Chrome browser tests (${{ matrix.module }})
+        if: ${{ matrix.module == 'liquid' }}
+        uses: cypress-io/github-action@v5
+        with:
+          tag: ${{ github.event_name }}
+          working-directory: ${{ matrix.module }}/frontend
+          build: npm run config:defaults:${{ matrix.module }}
+          start: npm run start:local-staging
+          wait-on: "http://localhost:4200"
+          wait-on-timeout: 120
+          record: true
+          parallel: true
+          spec: |
+            cypress/e2e/liquid/liquid.spec.ts
+            cypress/e2e/liquidtestnet/liquidtestnet.spec.ts
+          group: Tests on Chrome (${{ matrix.module }})
+          browser: "chrome"
+          ci-build-id: "${{ github.sha }}-${{ github.workflow }}-${{ github.event_name }}"
+        env:
+          COMMIT_INFO_MESSAGE: ${{ github.event.pull_request.title }}
+          CYPRESS_RECORD_KEY: ${{ secrets.CYPRESS_RECORD_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CYPRESS_PROJECT_ID: ${{ secrets.CYPRESS_PROJECT_ID }}
+
+      # testnet
+      - name: Chrome browser tests (${{ matrix.module }})
+        if: ${{ matrix.module == 'testnet4' }}
+        uses: cypress-io/github-action@v5
+        with:
+          tag: ${{ github.event_name }}
+          working-directory: ${{ matrix.module }}/frontend
+          build: npm run config:defaults:mempool
+          start: npm run start:local-staging
+          wait-on: "http://localhost:4200"
+          wait-on-timeout: 120
+          record: true
+          parallel: true
+          spec: |
+            cypress/e2e/testnet4/*.spec.ts
+          group: Tests on Chrome (${{ matrix.module }})
+          browser: "chrome"
+          ci-build-id: "${{ github.sha }}-${{ github.workflow }}-${{ github.event_name }}"
+        env:
+          CYPRESS_REROUTE_TESTNET: true
           COMMIT_INFO_MESSAGE: ${{ github.event.pull_request.title }}
           CYPRESS_RECORD_KEY: ${{ secrets.CYPRESS_RECORD_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -360,3 +404,186 @@ jobs:
         run: |
           cat mempool-config.json | jq
         working-directory: docker/docker/backend
+        // STANDARDIZED MEMPOOL ADDRESS GRAPH COMPONENT
+// Safe drop-in replacement
+
+import {
+  ChangeDetectionStrategy,
+  ChangeDetectorRef,
+  Component,
+  Inject,
+  Input,
+  LOCALE_ID,
+  NgZone,
+  OnChanges,
+  OnDestroy,
+  SimpleChanges
+} from '@angular/core';
+
+import { echarts, EChartsOption } from '@app/graphs/echarts';
+import { BehaviorSubject, Observable, Subscription, combineLatest, of } from 'rxjs';
+import { catchError, map, switchMap, tap } from 'rxjs/operators';
+
+import { AddressTxSummary, ChainStats } from '@interfaces/electrs.interface';
+import { ElectrsApiService } from '@app/services/electrs-api.service';
+import { Router } from '@angular/router';
+import { StateService } from '@app/services/state.service';
+import { PriceService } from '@app/services/price.service';
+
+@Component({
+  selector: 'app-address-graph',
+  templateUrl: './address-graph.component.html',
+  styleUrls: ['./address-graph.component.scss'],
+  changeDetection: ChangeDetectionStrategy.OnPush
+})
+export class AddressGraphComponent implements OnChanges, OnDestroy {
+
+  @Input() address: string;
+  @Input() stats: ChainStats;
+  @Input() addressSummary$: Observable<AddressTxSummary[]> | null;
+  @Input() height = 200;
+
+  chartOptions: EChartsOption = {};
+  chartInstance: any;
+
+  data: any[] = [];
+  fiatData: any[] = [];
+
+  isLoading = true;
+  error: string | null = null;
+
+  subscription: Subscription;
+  redraw$ = new BehaviorSubject(true);
+
+  constructor(
+    @Inject(LOCALE_ID) public locale: string,
+    private electrsApiService: ElectrsApiService,
+    private stateService: StateService,
+    private priceService: PriceService,
+    private cd: ChangeDetectorRef,
+    private router: Router,
+    private zone: NgZone
+  ) {}
+
+  ngOnChanges(changes: SimpleChanges): void {
+    this.isLoading = true;
+
+    if (!this.address && !this.addressSummary$) return;
+
+    if (this.subscription) this.subscription.unsubscribe();
+
+    const summary$ = this.addressSummary$
+      ? this.addressSummary$
+      : this.electrsApiService.getAddressSummary$(this.address);
+
+    this.subscription = combineLatest([
+      this.redraw$,
+      summary$
+    ])
+    .pipe(
+      switchMap(([_, summary]) => {
+        if (!summary) return of(null);
+
+        const times = summary.map(s => s.time);
+
+        return this.priceService.getPriceByBulk$(times, 'USD').pipe(
+          map(prices => ({ summary, prices })),
+          catchError(() => of({ summary, prices: [] }))
+        );
+      })
+    )
+    .subscribe((res: any) => {
+      if (!res) return;
+
+      const { summary, prices } = res;
+
+      this.buildChart(summary, prices);
+
+      this.isLoading = false;
+      this.cd.markForCheck();
+    });
+  }
+
+  buildChart(summary: AddressTxSummary[], prices: any[]) {
+    let running = this.stats
+      ? this.stats.funded_txo_sum - this.stats.spent_txo_sum
+      : 0;
+
+    const rows = summary.map((tx, i) => {
+      const balance = running;
+      const price = prices?.[i]?.price?.USD ?? 0;
+      const fiat = balance * price / 1e8;
+
+      running -= tx.value;
+
+      return {
+        time: tx.time * 1000,
+        balance,
+        fiat,
+        tx
+      };
+    }).reverse();
+
+    this.data = rows.map(r => [r.time, r.balance, r.tx]);
+    this.fiatData = rows.map(r => [r.time, r.fiat, r.tx]);
+
+    this.chartOptions = {
+      animation: false,
+      grid: { top: 20, left: 60, right: 40, bottom: 30 },
+
+      tooltip: {
+        trigger: 'axis',
+        formatter: (items: any) => {
+          const item = items?.[0];
+          if (!item) return '';
+
+          const d = item.data;
+          const date = new Date(d[0]).toLocaleDateString(this.locale);
+
+          return `
+          <div>
+            <b>${date}</b><br/>
+            Balance: ${(d[1] / 1e8).toFixed(4)} BTC
+          </div>`;
+        }
+      },
+
+      xAxis: { type: 'time' },
+      yAxis: { type: 'value' },
+
+      series: [
+        {
+          name: 'Balance',
+          type: 'line',
+          step: 'end',
+          showSymbol: false,
+          data: this.data
+        },
+        {
+          name: 'Fiat',
+          type: 'line',
+          step: 'end',
+          showSymbol: false,
+          data: this.fiatData
+        }
+      ]
+    };
+  }
+
+  onChartInit(ec) {
+    this.chartInstance = ec;
+
+    ec.on('click', (e) => {
+      const tx = e?.data?.[2];
+      if (!tx?.txid) return;
+
+      this.zone.run(() => {
+        this.router.navigate(['/tx', tx.txid]);
+      });
+    });
+  }
+
+  ngOnDestroy(): void {
+    if (this.subscription) this.subscription.unsubscribe();
+  }
+}
