@@ -2,18 +2,19 @@ import { Input, ChangeDetectionStrategy, ChangeDetectorRef, Component, OnInit, O
 import { Router, ActivatedRoute } from '@angular/router';
 import { Observable, merge, of, Subject, Subscription } from 'rxjs';
 import { tap, takeUntil } from 'rxjs/operators';
-import { Env, StateService } from '../../../services/state.service';
-import { IBackendInfo } from '../../../interfaces/websocket.interface';
-import { LanguageService } from '../../../services/language.service';
-import { NavigationService } from '../../../services/navigation.service';
-import { StorageService } from '../../../services/storage.service';
-import { WebsocketService } from '../../../services/websocket.service';
-import { EnterpriseService } from '../../../services/enterprise.service';
+import { Env, StateService } from '@app/services/state.service';
+import { IBackendInfo } from '@interfaces/websocket.interface';
+import { LanguageService } from '@app/services/language.service';
+import { NavigationService } from '@app/services/navigation.service';
+import { StorageService } from '@app/services/storage.service';
+import { WebsocketService } from '@app/services/websocket.service';
+import { EnterpriseService } from '@app/services/enterprise.service';
 
 @Component({
   selector: 'app-global-footer',
   templateUrl: './global-footer.component.html',
   styleUrls: ['./global-footer.component.scss'],
+  standalone: false,
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class GlobalFooterComponent implements OnInit, OnDestroy, OnChanges {
@@ -75,7 +76,7 @@ export class GlobalFooterComponent implements OnInit, OnDestroy, OnChanges {
     this.urlSubscription = this.route.url.subscribe((url) => {
       this.user = this.storageService.getAuth();
       this.cd.markForCheck();
-    })
+    });
   }
 
   ngOnChanges(changes: SimpleChanges): void {

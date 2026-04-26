@@ -1,10 +1,10 @@
 import { Component, Input, Inject, LOCALE_ID, ChangeDetectionStrategy, OnInit, OnDestroy } from '@angular/core';
-import { EChartsOption } from '../../graphs/echarts';
+import { EChartsOption } from '@app/graphs/echarts';
 import { OnChanges } from '@angular/core';
-import { StorageService } from '../../services/storage.service';
-import { download, formatterXAxis, formatterXAxisLabel } from '../../shared/graphs.utils';
+import { StorageService } from '@app/services/storage.service';
+import { download, formatterXAxis, formatterXAxisLabel } from '@app/shared/graphs.utils';
 import { formatNumber } from '@angular/common';
-import { StateService } from '../../services/state.service';
+import { StateService } from '@app/services/state.service';
 import { Subscription } from 'rxjs';
 
 const OUTLIERS_MEDIAN_MULTIPLIER = 4;
@@ -20,6 +20,7 @@ const OUTLIERS_MEDIAN_MULTIPLIER = 4;
       z-index: 99;
     }
   `],
+  standalone: false,
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class IncomingTransactionsGraphComponent implements OnInit, OnChanges, OnDestroy {
@@ -75,7 +76,7 @@ export class IncomingTransactionsGraphComponent implements OnInit, OnChanges, On
 
   rendered() {
     if (!this.data) {
-      return; 
+      return;
     }
   }
 
@@ -136,7 +137,7 @@ export class IncomingTransactionsGraphComponent implements OnInit, OnChanges, On
         silent: true,
         symbol: 'none',
         lineStyle: {
-          color: '#fff',
+          color: 'var(--fg)',
           opacity: 1,
           width: 2,
         },
@@ -144,7 +145,7 @@ export class IncomingTransactionsGraphComponent implements OnInit, OnChanges, On
           yAxis: 1667,
           label: {
             show: false,
-            color: '#ffffff',
+            color: 'var(--fg)',
           }
         }],
       }
@@ -155,12 +156,19 @@ export class IncomingTransactionsGraphComponent implements OnInit, OnChanges, On
         name: 'MA',
         data: this.MA,
         type: 'line',
+        color: 'var(--fg)',
         smooth: false,
         showSymbol: false,
         symbol: 'none',
         lineStyle: {
           width: 2,
-          color: "white",
+          color: 'var(--fg)',
+        },
+        emphasis: {
+          lineStyle: {
+            width: 2,
+            color: 'var(--fg)',
+          },
         }
       });
     }
@@ -190,11 +198,12 @@ export class IncomingTransactionsGraphComponent implements OnInit, OnChanges, On
         bottom: 0,
         selectedDataBackground: {
           lineStyle: {
-            color: '#fff',
+            color: 'var(--fg)',
             opacity: 0.45,
           },
           areaStyle: {
             opacity: 0,
+            color: 'var(--fg)',
           }
         },
       }],
